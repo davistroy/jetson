@@ -86,7 +86,7 @@ Two NVIDIA forum threads document Gemma experiences on Orin Nano Super:
 | [#21375](https://github.com/ggml-org/llama.cpp/issues/21375) | Infinite loop in tool-call parser | **CLOSED** (not planned, 2026-05-29); PR [#21760](https://github.com/ggml-org/llama.cpp/pull/21760) (merged 2026-04-13) had addressed main edge cases |
 | [#21321](https://github.com/ggml-org/llama.cpp/issues/21321) | Generates `<unused24>` tokens | **CLOSED** |
 
-**Action:** Proceed to P2. Target build **v1.0.0** (released 2026-11-13; includes Gemma 4 prefill speedups + chat parser refactor, external PLE shard loading `--shard`/`--ple`, OCP FP8 KV cache, ARM NEON improvements; latest as of 2026-11-14).
+**Action:** Proceed to P2. Target build **v1.1.0** (released 2026-11-26; supersedes v1.0.0 with Gemma 4 optimized prompt processing for multi-seq queries, **CUDA Orin single-column MMVQ optimization** directly relevant to this hardware, slot-scheduling refactor in llama-server, and auto quant budget targeting; v1.0.0 adds PLE shard loading `--shard`/`--ple`, OCP FP8 KV cache, ARM NEON improvements; updated 2026-12-04).
 
 ### P2: Rebuild llama.cpp
 
