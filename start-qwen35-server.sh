@@ -1,47 +1,31 @@
 #!/bin/bash
-# Qwen3.5-4B on Jetson Orin Nano Super (8GB)
-# Serves OpenAI-compatible /v1/chat/completions on port 8080
+# Qwen3.5-4B + MTP self-speculative decoding — DEFAULT qwen35 mode on port 8080
+# PROMOTED 2026-06-16 from the Phase 3 experiment slot (LAB_NOTEBOOK Entry 027 CS-C, Entry 031/032).
 #
-# Model: Qwen3.5-4B-Q4_K_M (~2.6GB GGUF, 32 layers)
-# Supports: thinking mode on/off, tool calling, 201 languages
-# Expected: ~14 tokens/sec generation (full GPU offload)
-# Reasoning/thinking: DISABLED via --reasoning off
+# Base Qwen3.5-4B-Q4_K_M weights with the MTP (multi-token prediction) draft head
+# embedded in the GGUF, enabling self-speculative decoding. llama.cpp b9652.
+# Output is LOSSLESS vs plain Qwen3.5-4B (speculative decode verifies every token);
+# only decode speed changes. Validated by a ~28h soak: stable, no leak, no OOM,
+# RSS plateaued ~5839MB. Throughput vs plain 15.3 tok/s: +47% reasoning, +22% code,
+# +8% prose/Q&A, ~0% long-gen (acceptance 49-90%, ~61% cumulative).
 #
-# Optimized 2026-03-30: Switched from Q5_K_M to Q4_K_M (+12% throughput,
-# -400MB RAM, no quality loss). Context bumped from 6144 to 32768 (full
-# model context, zero throughput penalty — see LAB_NOTEBOOK.md).
-#
-# Build: llama.cpp commit 5744d7ec4 (build 8414)
-# cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=87
-#   -DGGML_CUDA_F16=ON -DCMAKE_BUILD_TYPE=Release
-# IMPORTANT: VMM must be ON (default) for Jetson unified memory
+# MTP leaks (#23635 prefill+quantized-KV, #23461 sleep) are fixed in b9652 (#23907/#24108).
+# Draft KV kept f16 (-ctkd/-ctvd): MTP is a single draft layer; quantizing it saves nothing
+#   but doubles dequant cost. Main KV stays q8_0 for the 32K context budget.
+# No --mlock (removed Entry 029: no-op on this box + hurts OOM resilience).
+# Logging left ON (no --log-disable) to keep draft-acceptance + reprocessing visibility in
+#   production; safe to re-add --log-disable later once trusted.
+# To roll back to plain Qwen3.5-4B: restore from ~/llm-server/backups/qwen35-pre-mtp-2026-06-16/.
 
-MODEL="$HOME/llm-server/models/Qwen_Qwen3.5-4B-Q4_K_M.gguf"
+MODEL="$HOME/llm-server/models/Qwen3.5-4B-MTP-Q4_K_M.gguf"
 LLAMA_SERVER="$HOME/llm-server/llama.cpp/build/bin/llama-server"
 PORT=8080
 
-# Evict filesystem cache to maximize free physical pages
-# Jetson unified memory: cudaMalloc needs actual free pages
-python3 -c "
-try:
-    d = bytearray(5 * 1024**3)
-    for i in range(0, len(d), 4096):
-        d[i] = 1
-    del d
-except MemoryError:
-    try:
-        d = bytearray(3 * 1024**3)
-        for i in range(0, len(d), 4096):
-            d[i] = 1
-        del d
-    except MemoryError:
-        pass
-" 2>/dev/null
-
-# Check free physical memory (in MB)
-FREE_MB=$(awk '/MemFree/ {print int($2/1024)}' /proc/meminfo)
-
-if [ "$FREE_MB" -gt 4000 ]; then
+# 2026-12-09 (homeserver #65): the 5 GB python "page-cache eviction" balloon was REMOVED.
+# On every restart it forced a fresh global OOM storm (it killed tailscaled, udevd, ...).
+# The unit's ExecStartPre (cma-compact.conf) already drops caches + compacts memory.
+FREE_MB=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+if [ "$FREE_MB" -gt 3500 ]; then
     GPU_LAYERS=999
     echo "Free memory: ${FREE_MB}MB - using full GPU offload (999 layers)"
 else
@@ -52,11 +36,20 @@ fi
 exec "$LLAMA_SERVER" \
     --model "$MODEL" \
     --host 0.0.0.0 \
+    --api-key-file /home/claude/llm-server/.apikey \
     --port "$PORT" \
+    --metrics \
     --alias qwen3.5-4b \
-    --ctx-size 32768 \
+    --ctx-size 8192 \
     --n-gpu-layers "$GPU_LAYERS" \
-    --threads 4 \
+    --n-gpu-layers-draft "$GPU_LAYERS" \
+    --threads 1 \
+    --parallel 1 \
     --flash-attn on \
     --reasoning off \
-    --log-disable
+    --cache-type-k q8_0 \
+    --cache-type-v q8_0 \
+    --cache-type-k-draft f16 \
+    --cache-type-v-draft f16 \
+    --spec-type draft-mtp \
+    --spec-draft-n-max 3

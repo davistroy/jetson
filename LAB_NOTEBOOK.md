@@ -4705,3 +4705,36 @@ Driven by live health (+11 restarts in 7 d, cumulative ~182, MemAvailable 0 kB a
 - **Throughput — no change** (no measurement this run).
 
 ---
+
+---
+
+## Entry 049: P0 partial fix applied (2026-12-09) — 5 GB restart balloon removed, ctx 32768 → 8192, OOMScoreAdjust -900 → 0
+
+**Date:** 2026-12-09 15:43 EST
+**Operator:** Claude Code (interactive, from the homeserver project; owner approved "option 1" — homeserver Gitea #65)
+**Status:** APPLIED — validation window = the next 3 nights over both kill windows (00:00 and 05:00 EST).
+
+**Why now.** The homeserver remediation (W1, restore alert delivery) found the Jetson in a live OOM loop: `NRestarts` 157, the kernel killed `tailscaled` 30× (remote access loss), `MemAvailable` ≈ 43 MB at idle, zram 3.1 GB used. Entry 048 P0 had been unapplied for ten recons.
+
+**Root-cause chain (what this change attacks):**
+1. `oom-protect.conf` `OOMScoreAdjust=-900` made every *other* process the global-OOM victim first (tailscaled, udevd, …), and llama-server still died (CUDA-OOM core-dumps + oom-kill).
+2. Each restart ran a python `bytearray(5 GiB)` "page-cache eviction" balloon → a fresh global OOM storm on every restart. `cma-compact.conf` ExecStartPre already does `drop_caches` + `compact_memory`, so the balloon was redundant.
+3. `--ctx-size 32768` for a workload whose **largest prompt in 30 days is 724 tokens** (Prometheus `max_over_time(llamacpp:n_tokens_max[30d])`). Consumer = open-brain `t1_jetson` (7 classification tasks; fallback chain → Spark → paid).
+
+**Changes (backups first):**
+| File | Change | Backup |
+|---|---|---|
+| `~/llm-server/start-qwen35-server.sh` | balloon removed; GPU gate reads `MemAvailable > 3500` (was `MemFree > 4000`, which needed the balloon); `--ctx-size 8192` | `start-qwen35-server.sh.bak-2026-12-09` |
+| `/etc/systemd/system/myscript.service.d/oom-protect.conf` | `OOMScoreAdjust=0` | `~/llm-server/backups/oom-protect.conf.bak-2026-12-09` |
+
+Repo mirrors updated: `start-qwen35-server.sh` (the repo copy had already drifted from live before this change; it now equals live), `systemd/myscript-oom-protect.conf` (new).
+**Not changed:** build b9652, model (Qwen3.5-4B-MTP Q4_K_M), KV `q8_0`, MTP draft, `MemoryMax=6400M`. `--fit off` deliberately NOT applied on b9652 (Entry 048 Cross-Correlation 1: #33382 abort risk).
+
+**Verification (immediately after restart):**
+- Start log: `Free memory: 6636MB - using full GPU offload`, `n_ctx = 8192`.
+- Test request (classification prompt) → `QUESTION`, 10.5 tok/s on a 10-token reply.
+- `free`: used 4.30 GB, **available 2.50 GB** (was 0.04 GB); swap 263 MB (was 3.1 GB). Kernel OOM lines since restart: 0.
+
+**Still open (Entry 048 P0, unchanged order):** rebuild at llama.cpp v1.1.1 (#30542 iGPU pool fix) + `--cache-ram 0 --fit off --no-cache-idle-slots`; persistent journald; watchdog gate on `MemAvailable`/`CmaFree`; JP 6.2.3 APT (bulletin 5894). Model re-evaluation (Gemma 4 E2B A/B per `EXPERIMENT_PLAN_gemma4.md`) runs after the rebuild, scored on the real open-brain classification prompts.
+
+**Rollback:** `cp start-qwen35-server.sh.bak-2026-12-09 start-qwen35-server.sh`; restore the oom-protect backup; `sudo systemctl daemon-reload && sudo systemctl restart myscript`.
