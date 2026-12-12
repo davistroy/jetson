@@ -4738,3 +4738,124 @@ Repo mirrors updated: `start-qwen35-server.sh` (the repo copy had already drifte
 **Still open (Entry 048 P0, unchanged order):** rebuild at llama.cpp v1.1.1 (#30542 iGPU pool fix) + `--cache-ram 0 --fit off --no-cache-idle-slots`; persistent journald; watchdog gate on `MemAvailable`/`CmaFree`; JP 6.2.3 APT (bulletin 5894). Model re-evaluation (Gemma 4 E2B A/B per `EXPERIMENT_PLAN_gemma4.md`) runs after the rebuild, scored on the real open-brain classification prompts.
 
 **Rollback:** `cp start-qwen35-server.sh.bak-2026-12-09 start-qwen35-server.sh`; restore the oom-protect backup; `sudo systemctl daemon-reload && sudo systemctl restart myscript`.
+
+---
+
+## Entry 050: Recon (2026-12-12) — ACTION NEEDED: Entry 049 stopped the global OOM storms (0 kernel kills since 12-09), but its 3-night validation FAILED (3 watchdog restarts + 1 CUDA-OOM abort, same two nightly windows); the snapshot shows llama-server itself is the night-time consumer
+**Date:** 2026-12-12 14:03 EST (2026-12-12 19:03 UTC)
+**Operator:** Claude Code (jetson-recon skill, headless scheduled run — no user present)
+**Status:** RECON — **no configuration changes made to the Jetson.** All commands read-only. Check 5 cmd 8 (inference test) **RAN** this time: `MemAvailable` 2.5 GB > 500 MB gate. Bearer header added to cmds 8 and 10 (API key required since Phase 5.6). Extra read-only continuity reads (`NRestarts`, `MemoryCurrent`, `CmaFree`, `journalctl -u myscript` / `-k` OOM counts, the latest memory-watchdog snapshot file) come from the baseline's OOM watch item and Entry 049's validation window, not from Checks 1-4. Baseline tracking values NOT updated (headless run; proposal below).
+
+Five checks (4 web-research agents, then 1 live SSH health check, per the trust boundary). Prior recon: Entry 048 (2026-12-05). Prior change: Entry 049 (2026-12-09 15:43 EST, P0 partial fix).
+
+**Headline:**
+1. **Global OOM storms are gone since Entry 049.** Kernel `oom-kill:` lines: 63 on 12-07 and 111 on 12-08 (before the fix), **0 since 2026-12-09 15:43**. `tailscaled` has run since 12-08 without a kill. Idle `MemAvailable` is **2.5 GB** (Entries 045–048: 0–390 MB).
+2. **The Entry 049 validation (3 nights, both windows) FAILED.** 4 restarts in the 3 nights after the fix, all in the known windows:
+   | Time (EST / UTC) | Cause |
+   |---|---|
+   | 12-09/10 night | clean (both windows) |
+   | 12-11 00:02 / 05:02Z | **memory-watchdog restart** (file-swap 2224 MB, MemAvailable 0) |
+   | 12-11 00:17 / 05:17Z | **memory-watchdog restart** (2nd, after the 900 s cooldown; file-swap 1855 MB) |
+   | 12-12 00:03 / 05:03Z | **CUDA-OOM abort** (`NvMapMemAllocInternalTagged ... error 12` → `CUDA error: out of memory` → core-dump) |
+   | 12-12 05:03 / 10:03Z | **memory-watchdog restart** (file-swap 1522 MB, MemAvailable 0) |
+   Rate ≈ 1.4/day (Entry 048: ~1.6/day). The count barely moved; the *kind* of failure changed from a global OOM storm to a contained single-process restart.
+3. **The memory-watchdog fires for the first time on record.** With `OOMScoreAdjust` 0 and no 5 GB balloon, the box now spills into the 16 GB file swap (it used to pin in zram with file swap at 0 B). That makes the watchdog's `file-swap > 1024 MB AND MemAvailable < 150 MB` gate satisfiable. The watchdog now catches the squeeze before the kernel does.
+4. **New: llama-server is the night-time consumer.** The 12-12 10:03Z critical snapshot shows `used 7.1 GiB`, swap 5.2 GiB, and **no other large process**: llama-server RSS 3.6 GB + NvMap iovmm 3.48 GB (all llama-server) ≈ 7.1 GB. Next process by RSS is `tailscaled` at 12 MB. The journal shows a steady MTP request burst (~1 request / 4 s) from 00:00 and 05:00 EST. So the "two nightly consumers" from Entries 047–048 are two **request bursts** from the open-brain `t1_jetson` scheduler. During each burst, llama-server's own host + NvMap footprint grows until the board runs out. This puts `--cache-ram` (default host prompt cache) and the CUDA/NvMap pool (#30542, in v1.1.1) at the top of the suspect list. It also removes "find a second local process" from the to-do list.
+5. **External checks are quiet.** No new JetPack or llama.cpp version tag; latest nightly is **b13171**. Nanbeige4.3-3B is the only new model worth a look (needs the rebuild).
+
+---
+
+#### JetPack / Firmware — **LOW (nothing new)**
+- Newest is still **JP 7.2.2 / L4T 39.2.2** (11-19). JP6 line is still **6.2.3 / L4T 36.5.2** (APT). No 6.2.4 / 36.5.3. **JP 7.3 not announced.** [JetPack archive](https://developer.nvidia.com/embedded/jetpack-archive)
+- **Bulletin 5894 rev 2.0.0 (12-07):** acknowledgments only. R36.5.0 is still affected; fix is still the APT upgrade to 36.5.2. [5894](https://github.com/NVIDIA/product-security/blob/main/2026/5894/5894.md)
+- New bulletins since 12-05: 5950 (GPU display driver) and 5933 (NemoClaw). Neither covers Jetson. 5934/5936/5937 contents unread.
+- **CVE-2026-98432** (kernel TCP UAF, CVSS 9.8): still no fix, no bulletin, not on NVD. Last NVIDIA reply in 389173 is 12-04.
+- Jetson Linux archive lists a "35.6.6, October 2027" (JP5, EOL; date looks like a typo). N/A.
+
+#### llama.cpp Releases — **MEDIUM (no SM87 items; v1.1.1 target holds)**
+- No new version tag: **v1.1.1** (12-04) is still newest. Rolling latest **b13171** (12-11), +80 builds since 12-05. Running **b9652**.
+- **HIGH keywords:** none. Near-miss #33584 (F8_E4M3 MMQ on Ampere) — N/A, we run Q4_K_M.
+- **MEDIUM:** **#34030** (b13083) in-place graph-allocator ops on reshaped views → smaller compute buffer, with **#34089** (b13098) keeping the CUDA RMS_NORM+MUL+ROPE fusion. **#33777** (b13070) clears the prompt of a slot aborted by a failed decode (fits our CUDA-OOM abort class). #34101 fewer context checkpoints per slot. #34106 `--cache-ram` overshoot fix is Apple-only (PR says Linux already returns the blocks). #33682 sparse FA decode with q8_0 KV is qwen4exp-only. #33702/#33778 Qwen4 MTP only.
+- **Tracked:** **#27148** (`--cache-ram` serves content from an unrelated conversation) — new user report 12-08, still open → another reason for `--cache-ram 0`. #31974, #30306, #32048 no activity. #33382 / #30542 merged earlier.
+- **Breaking:** none (no CLI removals, no min-CUDA bump, no new CUDA build deps).
+
+#### Small Model Landscape — **MEDIUM (one new candidate, blocked on rebuild)**
+- **Nanbeige4.3-3B** (12-08, Apache-2.0): dense **looped** transformer (22 layers run twice; 3B non-embedding, 4.17B total), 512K ctx. Official QAT **Q4_K_M 2.60 GiB**, tuned for q5_1 KV. Needs llama.cpp ≥ v0.4.0 (`nanbeige` arch) → **not loadable on b9652**; test after the v1.1.1 rebuild. Vendor claims best ≤4B on 41 benches (GPQA-D 89.4) but no head-to-head vs Qwen3.5-4B and no classification benches. Looped layers likely make decode slower than a plain 3B (estimate, not measured). Thinking on by default → `enable_thinking=false`. [HF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B), [GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF)
+- **WeMM-Embedding-Omni 0.9B/3B/5B** (Tencent, 12-07): multimodal embeddings, 3B Q4_K_M 2.34 GiB, needs Tencent's runtime on a pinned llama.cpp commit; no text-MTEB win over Qwen3-Embedding-4B. LOW.
+- Skip: RWKV7-G1n (no official GGUF, custom runtime), Ling-3.2-flash (560B). No small Qwen4. No Dory base Q4 GGUF (only fine-tune GGUFs). No same-arch Qwen3.5-4B fine-tune worth testing.
+
+#### Jetson Forum / Community — **INFO**
+- **391751** (12-10): AGX Orin, R36.5, three llama.cpp servers. Uses an `ExecStartPre=` guard that refuses to load unless `MemAvailable` ≥ weights + KV + margin. Same idea as our start-script GPU gate (Entry 049 switched it to `MemAvailable > 3500`). [391751](https://forums.developer.nvidia.com/t/391751)
+- **390260** (12-07): CMA exhaustion poster chased NVIDIA support; no reply, no fix. Matches this run's **`CmaFree` 10 MB of 256 MB** (Entry 048: 82 MB).
+- **389691** (12-08): NVIDIA says JP 7.2.2 includes the AppArmor slab-leak fix (CVE-2026-45884) → one JP7 risk retired.
+- **388999** (12-08): fTPM stall in `optee_notif_wait`; NVIDIA asked for a 7.2.2 retest. Near our Entry 033 tailscaled fTPM panic.
+- **390475** (12-09) + **391602** (12-09): JP7 bootloader APT script fails on non-English locales. N/A on R36.
+- No updates: 389173, 390639, 389947, 389802, 385892, 385290, 388089, 373627, 370049. TensorRT-Edge-LLM still v0.12.1; jetson-containers no commits.
+- **Source hygiene:** both category feeds now 301-redirect to `/c/robotics-edge-computing/jetson-systems/...` (IDs 632 and 78 unchanged). Use `curl -L`.
+
+#### Live Health — **DEGRADED (improving)**
+| Item | Value | vs Entry 048 / threshold |
+|---|---|---|
+| SSH path | tailnet OK | — |
+| `myscript` | active, PID 3357772, started **2026-12-12 05:03:17 EST** (watchdog restart) | — |
+| `uptime -s` | 2026-09-07 20:18:54 (95 d 18 h) | no reboot |
+| `NRestarts` | **0** | counter reset by the 12-09 manual restart and by every watchdog `systemctl restart`; only the 12-12 00:03 abort was an auto-restart. **Use the journal, not `NRestarts`, for counts from now on.** |
+| Restarts since Entry 049 | 4 (3 watchdog, 1 CUDA-OOM core-dump) | Entry 048: 11 in 7 d (10 oom-kill, 1 core-dump) |
+| Restarts 12-05 → 12-09 (pre-fix) | 10 (5 core-dump, 5 oom-kill) | — |
+| Kernel OOM | **0 since 12-09 15:43**; 174 victim lines 12-07/08 | big improvement |
+| `MemAvailable` | **2.5 GB** (`free`: used 4.1 / 7.4 Gi) | 500 MB floor ✅ (was 0 kB) |
+| cgroup | `MemoryCurrent` **6.17 GB** of 6.4 GiB max (656 MB left), 9 h after restart, idle | ⚠ near max again |
+| CMA | **`CmaFree` 10 MB** of 256 MB | ⚠ was 82 MB |
+| swap | file 14 MB used; zram ~234 MB of 3.8 GB | at idle; peaked 5.2 GiB at the 10:03Z restart |
+| Inference (cmd 8) | **17.1 tok/s** decode (6 tok, MTP 3/6 accepted); prompt 63.8 tok/s (19 tok) | ≥ 15.3 floor ✅ (short reply; pp not comparable to 166 baseline) |
+| `/health` / Slots | `ok` / 1 | — |
+| Mode / build | `qwen35` / **b9652 `6eab47181`** | no drift |
+| Live flags | Entry 049 cmdline (`--ctx-size 8192`, q8_0 KV, MTP `--spec-draft-n-max 3`); no `--cache-ram`, `--fit`, `--no-cache-idle-slots` | Entry 049 state, as recorded |
+| Disk | 17 % (131 G / 824 G) | OK |
+| Thermals | 50.3–52.9 °C | far below 75 °C |
+
+Reading: Entry 049 converted a whole-box failure (global OOM, other daemons killed, tailnet loss) into a contained one (watchdog restart of one service). The squeeze itself is unchanged: each nightly request burst grows llama-server until the board is full.
+
+#### Cross-Correlated Findings
+1. **The trigger is llama-server's own growth under the nightly burst, so the v1.1.1 rebuild + `--cache-ram 0` is now the direct fix, not a side bet.** Check 5 (snapshot: llama-server alone = RSS 3.6 GB + NvMap 3.48 GB ≈ all 7.1 GB used; no other process > 12 MB) + Check 2 (#30542 iGPU pool fix in v1.1.1; #27148 `--cache-ram` still buggy; #33777 aborted-slot cleanup in b13070+). Entry 048 Cross-Correlation 5 ("find the nightly consumers") resolves to "the open-brain `t1_jetson` batch hitting llama-server"; no local timer hunt needed.
+2. **CMA is draining while the box is idle.** Check 5 (`CmaFree` 82 → 10 MB) + Check 4 (390260: CMA exhaustion → NvMap error 12; this run's abort logged exactly `NvMapMemAllocInternalTagged ... error 12`). Add a `CmaFree` floor to the watchdog (Entry 048 P0#5) and log it per restart.
+3. **Pick v1.1.1 or a nightly ≥ b13098.** Check 2: b13098+ adds #34030/#34089 (smaller compute buffer) and #33777 on top of v1.1.1. Trade-off: tagged release vs. ~100 more untagged builds. Recommend v1.1.1 first (matches the Gemma 4 plan and the Entry 048 P0 bundle); move to a newer nightly only if v1.1.1 does not hold.
+4. **A cheap client-side lever exists.** Check 5 (prompts ≤ 724 tokens, ~1 request / 4 s for several minutes) + Check 4 (391751 admission guard). Throttling or spacing the open-brain `t1_jetson` batch (or sending it through the Spark fallback during those two windows) would cut the burst peak without touching the Jetson. This is an open-brain change, not a Jetson change.
+5. **Nanbeige4.3-3B is another reason to rebuild.** Check 3 + Check 2: it needs a llama.cpp far newer than b9652. Add it to the post-rebuild A/B list with Gemma 4 E2B.
+
+#### Triggered Alerts
+| Trigger | Source | Verdict |
+|---|---|---|
+| `(JetPack 7.2.1 OR 7.3 OR power mode fix OR TNSPEC) AND (Orin Nano OR Orin)` | jetpack | NOT MATCHED |
+| `SM87 OR Jetson OR Tegra OR unified memory` | llamacpp_release | NOT MATCHED |
+| `GGML_CUDA_ENABLE_UNIFIED_MEMORY OR (NvMap AND mitigation)` | llamacpp_release | NOT MATCHED |
+| `Qwen4 OR Qwen3.5 successor` | huggingface | NOT MATCHED (no small Qwen4) |
+| `llama.cpp AND (performance OR optimization) AND jetson` | forum | weak — 391751 (memory guard, AGX Orin) |
+| *Proposed:* `--cache-ram OR --fit OR GGML_CUDA_NO_VMM OR MALLOC_ARENA_MAX` | llamacpp_release | **MATCHED** — #34106 (Apple-only), #27148 new report |
+| *Proposed:* `Dory AND (GGUF Q4 OR #30306 merged)` | huggingface | NOT MATCHED |
+| *Proposed:* `CVE AND 5.15.148-tegra` | forum / jetpack | no change (CVE-2026-98432 still unfixed) |
+
+#### Overall: **ACTION NEEDED**
+Driven by live health: Entry 049's 3-night validation failed (4 restarts, all in the nightly windows), `CmaFree` is down to 10 MB, and the cgroup is at 6.17 of 6.4 GiB at idle. Clear progress: zero global OOM kills, tailnet safe, 2.5 GB available at idle, decode 17.1 tok/s. External checks are quiet (LOW / MEDIUM / INFO).
+
+#### Recommendations
+**P0 — user approval required to touch the device:**
+1. **Rebuild llama.cpp at v1.1.1** (sm_87, CUDA 12.6; back up `build/bin` first) and add `--cache-ram 0 --fit off --no-cache-idle-slots` in the same change (Entry 048 Cross-Correlation 1). Measure MTP acceptance and decode vs the 15.3 floor. Validate 3 nights over both windows. Success = 0 watchdog restarts, 0 core-dumps, 0 kernel OOM.
+2. **Fix the watchdog gate.** Add `MemAvailable` floor (sustained) OR `CmaFree` floor; drop the file-swap AND-term. It fires now only because the box spills into file swap; that is a side effect of Entry 049, not a design.
+3. **Make journald persistent** (`Storage=persistent`, `SystemMaxUse=500M`).
+4. **JP 6.2.3 / L4T 36.5.2 APT upgrade** for bulletin 5894; bundle with a reboot (95 d uptime; expect a bootloader update).
+**P1:** Throttle or reroute the open-brain `t1_jetson` nightly batch during the 05:00Z and 10:00Z bursts (open-brain change; see Cross-Correlation 4). Verify `ufw status` active (CVE-2026-98432 still unfixed). Carried: `MALLOC_ARENA_MAX=2`; `tailscaled` negative `OOMScoreAdjust`.
+**P2:** Post-rebuild A/B: Gemma 4 E2B (per `EXPERIMENT_PLAN_gemma4.md`) and **Nanbeige4.3-3B** (QAT Q4_K_M 2.60 GiB, thinking off), scored on the real open-brain classification prompts. Watch: JP 7.3 (NvMap fix), #31974, Dory Q4 GGUF, small Qwen4.
+
+**Recon hygiene (repeat):** (a) Skill: gate cmd 8 on MemAvailable > 500 MB; add the Bearer header to cmds 8 and 10; add journal restart counts and `CmaFree` as fixed commands; drop `NRestarts` (it resets on every manual or watchdog restart). (b) Update check4_source to `https://forums.developer.nvidia.com/c/robotics-edge-computing/jetson-systems/jetson-orin-nano/632.json` (301 redirect now). (c) Add the proposed triggers.
+
+#### Proposed JETSON_BASELINE.md changes — **NOT APPLIED** (headless run; supersedes Entry 048's proposal)
+- `Last updated:` / `Last recon:` → **2026-12-12**; `Last healthcheck:` → **2026-12-12 (DEGRADED, improving — 0 kernel OOM since Entry 049; 4 restarts in 3 nights (3 watchdog, 1 CUDA-OOM); MemAvailable 2.5 GB idle; CmaFree 10 MB; 17.1 tok/s)**.
+- Current Config: `context_size` → **8192** (Entry 049); ADD `oom_score_adjust: 0` (Entry 049); `baseline_rss_mb` — keep 5839 until a post-rebuild soak.
+- `llamacpp_latest_seen:` → **v1.1.1 / b13171 (2026-12-11)**; rebuild target **v1.1.1**.
+- `jetpack_latest_orin_nano:` → **7.2.2 (L4T 39.2.2)**; ADD `jetpack6_latest: 6.2.3 (L4T 36.5.2, APT; fixes 5894)`; `jetpack_next_expected:` → **7.3 (no date)**.
+- `models_last_checked_date` / `forum_last_checked_date:` → **2026-12-12**.
+- Carried config additions: power_mode MAXN_SUPER; MemoryMax 6400 MiB; rtc BROKEN — use `uptime -s`; journald VOLATILE; **cumulative OOM-class count ≈ 182 + 10 (12-05→12-09) + 4 (post-fix) = ~196**.
+- Watch Items: REPLACE the stale "OOM watch — DOWNGRADE" and "LIKELY RESOLVED by b9652" items with the Entry 049/050 state; ADD "nightly consumer = open-brain request burst into llama-server"; ADD "memory-watchdog now fires (file-swap spill)"; ADD Nanbeige4.3-3B; ADD CVE-2026-98432 (no fix); ADD `CmaFree` trend.
+- Recon Triggers: Entry 044–048 proposals; retire `#30542` (merged).
+- **Throughput — no change** (one short 6-token reply at 17.1 tok/s; not a benchmark).
