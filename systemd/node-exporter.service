@@ -1,0 +1,12 @@
+[Unit]
+Description=Prometheus node_exporter (native, Tegra whitelist; replaces the dead docker container)
+After=network.target
+[Service]
+User=nobody
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=:9100 --collector.disable-defaults --collector.cpu --collector.meminfo --collector.loadavg --collector.uname --collector.time --collector.textfile --collector.textfile.directory=/var/lib/node-exporter-textfiles --collector.diskstats --collector.filesystem --collector.netdev --collector.netstat --collector.stat --collector.vmstat --collector.sockstat --collector.hwmon --collector.nvme --collector.os --collector.schedstat --collector.softnet --collector.processes
+Restart=always
+RestartSec=5
+MemoryMax=64M
+Environment=GOMAXPROCS=1
+[Install]
+WantedBy=multi-user.target

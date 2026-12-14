@@ -9,7 +9,7 @@
 # integration that replaces this. Local liveness log still works regardless.
 #
 # Configurable target (empty PUSHGW = skip push, log-only):
-PUSHGW="${JETSON_WATCH_PUSHGW:-http://homeserver.k4jda.net:9091/metrics/job/jetson_watch/instance/ubuntu-vm}"
+PUSHGW="${JETSON_WATCH_PUSHGW-http://homeserver.k4jda.net:9091/metrics/job/jetson_watch/instance/ubuntu-vm}"
 TS_IP=100.106.252.90; LAN_IP=192.168.10.58
 LOG="$HOME/.local/jetson-watch.log"
 

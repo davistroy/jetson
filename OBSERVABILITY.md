@@ -5,9 +5,12 @@ Grafana / Alertmanager stack. Written for the `observability-*` stack on
 homeserver (rebuilt 2026-07-01: `open-brain-*` → `observability-*`, internal
 components bound to `127.0.0.1`, Alertmanager + node-exporter + cadvisor added).
 
-**Status (2026-07-01):** the Jetson is **not yet integrated**. The interim
-push-based monitor (below) is broken by the stack rebuild. Integrate via the
-**pull-based** path below to match the new architecture.
+**Status (2026-12-14):** the exporter part of the pull path is live. A native
+node_exporter v1.8.2 runs on `:9100` (systemd, no Docker). Prometheus job
+`jetson-node` scrapes it with `up` = 1, and `jetson_temp_celsius` (6 zones) is
+back. The blackbox probe and the Jetson-specific rules (items 4-5) are still
+pending (homeserver alerting plan S3 step 4). The interim push monitor is
+log-only (see below). LAB_NOTEBOOK Entry 051.
 
 ---
 
@@ -41,15 +44,34 @@ push-based monitor (below) is broken by the stack rebuild. Integrate via the
 
 ## Recommended integration (pull-based — matches the new stack)
 
-1. **node_exporter on the Jetson:** `sudo apt-get install -y prometheus-node-exporter`
-   (already in the claude NOPASSWD apt scope). Gives CPU/RAM/disk/systemd/restart metrics.
-2. **GPU/thermal:** a textfile-collector script (parse `tegrastats`/thermal zones) or
-   `jetson-stats`/jetson_exporter, feeding node_exporter's textfile dir.
-3. **Prometheus scrape job** (mirror the existing `spark-node` job):
-   ```yaml
-   - job_name: "jetson-node"
-     static_configs: [{ targets: ["jetson.k4jda.net:9100"] }]
+1. **node_exporter on the Jetson (DONE 2026-12-14, Entry 051).** Use the native
+   release binary with the collector whitelist in
+   [`systemd/node-exporter.service`](systemd/node-exporter.service).
+   **Do NOT `apt-get install prometheus-node-exporter`.** The Ubuntu package (1.3.1)
+   enables the default collectors, and on Tegra kernels those hang `/metrics`
+   (thermal_zone EAGAIN plus a Go netpoller bug). Do not run Docker for it either:
+   dockerd plus containers on this board's memory is what got dockerd OOM-killed
+   208 times. Install:
+   ```bash
+   V=1.8.2; mkdir -p ~/ne-install && cd ~/ne-install
+   curl -fsSLO https://github.com/prometheus/node_exporter/releases/download/v$V/node_exporter-$V.linux-arm64.tar.gz
+   curl -fsSLO https://github.com/prometheus/node_exporter/releases/download/v$V/sha256sums.txt
+   grep linux-arm64.tar.gz sha256sums.txt | sha256sum -c -     # must print OK
+   tar xzf node_exporter-$V.linux-arm64.tar.gz
+   sudo cp node_exporter-$V.linux-arm64/node_exporter /usr/local/bin/ && sudo chmod 755 /usr/local/bin/node_exporter
+   sudo mkdir -p /var/lib/node-exporter-textfiles
+   sudo cp <repo>/systemd/node-exporter.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now node-exporter
+   timeout 10 curl -s localhost:9100/metrics | wc -l          # must return at once (a hang = collector bug)
    ```
+   `MemoryMax=64M` and `GOMAXPROCS=1`. Measured resident use is about 10 MB.
+2. **GPU/thermal (live):** `tegrastats-exporter` writes
+   `/var/lib/node-exporter-textfiles/tegrastats.prom` (`jetson_temp_celsius`).
+   `ufw-watchdog` writes `ufw.prom` (`jetson_ufw_*`) to the same dir through the
+   drop-in [`systemd/ufw-watchdog-textfile-dir.conf`](systemd/ufw-watchdog-textfile-dir.conf)
+   (install at `/etc/systemd/system/ufw-watchdog.service.d/textfile-dir.conf`).
+3. **Prometheus scrape job (live, homeserver repo):** `jetson-node`, target
+   `100.106.252.90:9100` (tailnet IP, per the stack convention), label `host: jetson`.
 4. **Blackbox/health probe** for `:8080/health` + tailnet reachability (liveness).
 5. **Alertmanager rules** (priority order):
    - `up{job="jetson-node"} == 0` for 5m → **Jetson down**
@@ -64,11 +86,13 @@ push-based monitor (below) is broken by the stack rebuild. Integrate via the
 - **Emits:** gauges `jetson_up`, `jetson_tailnet_up`, `jetson_lan_up`, `jetson_llm_health`
   (labels `job="jetson_watch"`, `instance="ubuntu-vm"`).
 - **Pushes to:** `$JETSON_WATCH_PUSHGW` (default `http://homeserver.k4jda.net:9091/...`).
-  **⚠ Currently HTTP 000** — the rebuilt pushgateway is `127.0.0.1`-bound, so the
-  push fails (now logged as `push=000` in `~/.local/jetson-watch.log`).
-- **To repoint or retire:** set `JETSON_WATCH_PUSHGW` to a reachable pushgateway, or
-  set it empty for log-only, or delete the cron entry (`crontab -e`) after the
-  pull-based exporter is in place.
+  The rebuilt pushgateway is bound to `127.0.0.1`, so the push could never work
+  (`push=000` from 2026-07-01 to 2026-12-14). **Since 2026-12-14 the cron line sets
+  `JETSON_WATCH_PUSHGW=` (empty), so the script is log-only (`push=skipped` in
+  `~/.local/jetson-watch.log`).** An empty value only skips the push since the script
+  switched from `${VAR:-default}` to `${VAR-default}`. With the old form, empty fell
+  back to the default.
+- **To retire:** delete the cron entry once the blackbox probe (item 4) is live.
 
 ## Quick facts for wiring
 

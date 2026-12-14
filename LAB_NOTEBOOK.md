@@ -4859,3 +4859,37 @@ Driven by live health: Entry 049's 3-night validation failed (4 restarts, all in
 - Watch Items: REPLACE the stale "OOM watch — DOWNGRADE" and "LIKELY RESOLVED by b9652" items with the Entry 049/050 state; ADD "nightly consumer = open-brain request burst into llama-server"; ADD "memory-watchdog now fires (file-swap spill)"; ADD Nanbeige4.3-3B; ADD CVE-2026-98432 (no fix); ADD `CmaFree` trend.
 - Recon Triggers: Entry 044–048 proposals; retire `#30542` (merged).
 - **Throughput — no change** (one short 6-token reply at 17.1 tok/s; not a benchmark).
+
+---
+
+## Entry 051: Native node_exporter on :9100 (2026-12-14) — Jetson metrics back without Docker; interim push monitor made log-only
+
+**Date:** 2026-12-14 11:45–11:48 EST
+**Operator:** Claude Code (homeserver alerting plan S3 steps 1, 2, 3, 5; owner approved "do S3"; homeserver Gitea #65)
+**Status:** APPLIED and verified. Step 4 (blackbox probe + Jetson rules in the homeserver Prometheus config) waits for CS-03 B1.
+
+**Why.** Prometheus `jetson-node` (`100.106.252.90:9100`) had been `up` = 0 since 2026-09-27. The docker `node-exporter` and `alloy` containers are stuck in containerd `AlreadyExists`, and `docker.service` hit its start limit after 208 OOM restarts. Restarting dockerd on this board's memory is what got it killed, so Docker was left alone (failed, untouched; containerd untouched).
+
+**Before (16:45Z):** `free -m` available **2518 MB** (MemAvailable 2,578,856 kB), swap used 245 MB. Kernel OOM lines in the last 3 days: **0**. Nothing listening on :9100. Failed units (7, unchanged): avahi-daemon, docker.service, docker.socket, kerneloops, networkd-dispatcher, nvphs, wpa_supplicant. Snapshot: ubuntu-vm `~/maint/jetson/failed-units-20261214.txt`, `~/maint/jetson/pre-state-20261214.txt`.
+
+**Changes (all additive, so nothing to back up):**
+| Path | Change |
+|---|---|
+| `/usr/local/bin/node_exporter` | v1.8.2 linux-arm64 release binary. The tarball's sha256 `627382b9…c4be` matched the release `sha256sums.txt` (`OK`) |
+| `/etc/systemd/system/node-exporter.service` | new, enabled. `User=nobody`, `--collector.disable-defaults` + Tegra whitelist (same as the old container; no thermal_zone), textfile dir `/var/lib/node-exporter-textfiles`, `MemoryMax=64M`, `GOMAXPROCS=1`. Repo mirror: `systemd/node-exporter.service` |
+| `/etc/systemd/system/ufw-watchdog.service.d/textfile-dir.conf` | new: `UFW_WD_METRIC_DIR=/var/lib/node-exporter-textfiles`. Repo mirror: `systemd/ufw-watchdog-textfile-dir.conf` |
+| ubuntu-vm `~/.local/bin/jetson-watch.sh` + repo `scripts/jetson-watch.sh` | `${JETSON_WATCH_PUSHGW:-…}` → `${JETSON_WATCH_PUSHGW-…}`, so an empty value now really skips the push. Backup `~/maint/ubuntu-vm/jetson-watch.sh.bak-20261214` |
+| ubuntu-vm user crontab | `*/15 … JETSON_WATCH_PUSHGW= …/jetson-watch.sh` (log-only). Backup `~/maint/ubuntu-vm/crontab.bak-20261214` |
+
+**Verified:**
+- `/metrics`: 3 scrapes in ~0.05 s each, 1116 lines. All `node_scrape_collector_success` = 1, `node_textfile_scrape_error` 0. `jetson_temp_celsius` series: **6**. `jetson_ufw_*` (3 metrics) now exposed after the first watchdog run at 11:47:13.
+- Homeserver Prometheus: `up{job="jetson-node"}` = **1** (control `ubuntu-vm-node` = 1); `count(jetson_temp_celsius)` = 6, so `JetsonTempHigh` has data again. `TargetDown` for jetson resolved: no jetson alert left in Prometheus or Alertmanager. Pushover notifications sent = 0.
+- Memory guard: `MemoryCurrent` ≈ 10.2 MB of `MemoryMax` 64 MiB, `NRestarts` 0.
+- **After (16:48Z):** available **2561 MB**, i.e. no measurable cost against the 2518 MB before (page-cache noise is bigger than the exporter). Kernel OOM lines since the change: 0.
+- jetson-watch: a run with the empty variable logged `push=skipped`, where the previous line was `push=000`.
+
+**Alertmanager (homeserver):** new silence `b351ba42-6ff1-4e40-8e50-8ed1c9f1d3b5` (`alertname=MemAvailableLow host=jetson`, ends 2026-12-20 16:16:42Z, the same as the TargetDown silence `d4ecd779`). It was added before the exporter came up. Today MemAvailable/MemTotal = 0.34, above the 0.10 threshold, but the nightly windows have gone to ~0. The Jetson-specific threshold belongs in the homeserver N6 PR. `d4ecd779` has nothing left to suppress but was left in place (it expires 12-20).
+
+**Left alone (findings):** the stale `/var/lib/prometheus/node-exporter/ufw.prom` (plus an orphan `.ufw.prom.0k5cSS` temp file from 11-02), which nothing reads any more. Live ufw allows `8080/tcp` from `192.168.10.0/24`, which contradicts `CLAUDE.md`/`OBSERVABILITY.md` ("8080 only over tailnet"). The plan's LAN probe depends on the live behaviour.
+
+**Rollback:** `sudo systemctl disable --now node-exporter; sudo rm /etc/systemd/system/node-exporter.service /usr/local/bin/node_exporter; sudo rm -r /etc/systemd/system/ufw-watchdog.service.d; sudo systemctl daemon-reload`. On ubuntu-vm: `crontab ~/maint/ubuntu-vm/crontab.bak-20261214; cp -a ~/maint/ubuntu-vm/jetson-watch.sh.bak-20261214 ~/.local/bin/jetson-watch.sh`. On homeserver: `amtool silence expire b351ba42-6ff1-4e40-8e50-8ed1c9f1d3b5`.
