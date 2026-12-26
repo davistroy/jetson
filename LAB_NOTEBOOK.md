@@ -5038,7 +5038,7 @@ Driven by live health: 11 restarts in 7 days, `MemAvailable` 436 MiB at idle (be
 
 ---
 
-## Entry 053: Recon (2026-12-26) — ACTION NEEDED: 16 more restarts in 7 days (11 watchdog, 5 CUDA-OOM aborts, 0 kernel OOM kills), up from 11; every process that died held 3.2–6.0 GiB of host prompt cache; a user with this same board fixed the same symptom with `--cache-ram 0`; NVIDIA released Dory 2.0 4B
+## Entry 053: Recon (2026-12-26) — ACTION NEEDED: 16 more restarts in 7 days (11 watchdog, 5 CUDA-OOM aborts, 0 kernel OOM kills), up from 11; every process that died held 3.2–5.9 GiB of host prompt cache; a user with this same board fixed the same symptom with `--cache-ram 0`; NVIDIA released Dory 2.0 4B
 **Date:** 2026-12-26 14:05 EST (2026-12-26 19:05 UTC)
 **Operator:** Claude Code (jetson-recon skill, headless scheduled run — no user present)
 **Status:** RECON — **no configuration changes made to the Jetson.** All commands read-only, plus one 5-word test request (cmd 8; `MemAvailable` 2.5 GB, above the 500 MB gate). The web checks finished before the SSH session opened. The Check 5 list is Entry 052's list; extra journal reads came from Check 5 output only. Baseline tracking values NOT updated (proposal below).
@@ -5059,7 +5059,7 @@ The web checks used the public JSON APIs directly (GitHub, Hugging Face, Discour
    | Sat 12-26 | 66 → **watchdog** 00:02 | 21 → **watchdog** 05:01 |
 
    Counts are `launch_slot_` lines per hour; requests lost during a restart are not counted.
-2. **Every one of the 16 processes held a large prompt cache when it died.** Last `cache state` line before each restart: **3.2–4.3 GiB for the 5 aborts, 4.0–5.9 GiB for the 11 watchdog restarts** (3232–5996 MiB). The limit is still the default 8192 MiB. Cost per stored prompt is now ~140 MiB (last process: 38 prompts, 5336.5 MiB; Entry 052: ~109 MiB).
+2. **Every one of the 16 processes held a large prompt cache when it died.** Last `cache state` line before each restart: **3.2–4.2 GiB for the 5 aborts, 4.0–5.9 GiB for the 11 watchdog restarts** (3232–5996 MiB). The limit is still the default 8192 MiB. Cost per stored prompt is now ~140 MiB (last process: 38 prompts, 5336.5 MiB; Entry 052: ~109 MiB).
 3. **The cache starves the box for hours, not only during bursts.** The watchdog logged `MemAvailable 0MB` without a break from 12-23 05:02 to 12-24 00:00 (19 h, no traffic after the burst), and through most of the 00:05–05:00 gap on 12-24, 12-25 and 12-26. File swap parked at ~490–590 MB, under the 1024 MB gate, so the watchdog did nothing. On 12-25 file swap hovered at 1018–1028 MB and the watchdog restarted an **idle** server at 04:43.
 4. **Independent confirmation on this board.** llama.cpp issue [#27725](https://github.com/ggml-org/llama.cpp/issues/27725): an Orin Nano Super 8GB user reported a "memory leak" in llama-server with an OOM within an hour. Their fix (08-31): **`--cache-ram 0`**. A second user (reply 08-28) fixed theirs with `--cache-ram 1024`. The server's own start log on this box prints the same advice: ``use `--cache-ram 0` to disable the prompt cache``.
 5. **NVIDIA released Dory 2.0 4B (GGUF 12-22).** Strong vendor scores against Qwen3.5-4B. llama.cpp support is an unmerged PR, so nothing to do yet.
@@ -5115,8 +5115,8 @@ The web checks used the public JSON APIs directly (GitHub, Hugging Face, Discour
 **Correction to Entry 052 item 5.** It said every window with 37 or more requests ended in a restart. This week the 40- and 48-request windows completed, on processes that started with an empty cache. The 21-request window on 12-26 failed, on a process that already held cache from midnight. That supports Entry 052's own inference: the prompts stored since the last restart decide the outcome, not the size of one burst.
 
 #### Cross-Correlated Findings
-1. **`--cache-ram 0` now has four independent supports.** Check 5 (all 16 dead processes held 3.2–6.0 GiB of cache) + Check 5 (the server's own start log) + Check 2 (#27725, same board, same fix) + Entry 052 (the cache does not help: the server logged forced full prompt re-processing 248 times this week). The remaining step is to apply it and measure.
-2. **The CUDA-OOM aborts are probably the same fault.** All 5 aborts came with 3.2–4.3 GiB of cache held. Not proven: `--cache-ram 0` is the test. If aborts continue with no cache, #30542 (rebuild) is next.
+1. **`--cache-ram 0` now has four independent supports.** Check 5 (all 16 dead processes held 3.2–5.9 GiB of cache) + Check 5 (the server's own start log) + Check 2 (#27725, same board, same fix) + Entry 052 (the cache does not help: the server logged forced full prompt re-processing 248 times this week). The remaining step is to apply it and measure.
+2. **The CUDA-OOM aborts are probably the same fault.** All 5 aborts came with 3.2–4.2 GiB of cache held. Not proven: `--cache-ram 0` is the test. If aborts continue with no cache, #30542 (rebuild) is next.
 3. **The watchdog gate misses the long starvation.** `MemAvailable` sat at 0 for up to 19 h with file swap below the gate. A sustained `MemAvailable` floor would have caught it. Ship `--cache-ram 0` first, or the new gate will fire far more often.
 4. **JP7 stays unattractive for this box.** Check 1 (no new release) + Check 4 (a third fTPM hang report, NVMe timeouts unfixed) + Entry 033 history.
 
@@ -5148,7 +5148,7 @@ Driven by live health: 16 restarts in 7 days, and up to 19 hours at a time with 
 **Recon hygiene (repeat):** Entry 052 items (a)–(d) still apply to the skill file.
 
 #### Proposed JETSON_BASELINE.md changes — **NOT APPLIED** (headless run; supersedes Entry 052's proposal)
-- `Last updated:` / `Last recon:` → **2026-12-26**; `Last healthcheck:` → **2026-12-26 (DEGRADED — 16 restarts in 7 d (11 watchdog, 5 CUDA-OOM), 0 kernel OOM; prompt cache 3.2–6.0 GiB at each restart; 19.3 tok/s on the real workload)**.
+- `Last updated:` / `Last recon:` → **2026-12-26**; `Last healthcheck:` → **2026-12-26 (DEGRADED — 16 restarts in 7 d (11 watchdog, 5 CUDA-OOM), 0 kernel OOM; prompt cache 3.2–5.9 GiB at each restart; 19.3 tok/s on the real workload)**.
 - `llamacpp_latest_seen:` → **v1.2.0 (2026-12-16) / b13723 (2026-12-26)**; rebuild target **v1.2.0** (fallback v1.1.1).
 - `models_last_checked_date` / `forum_last_checked_date:` → **2026-12-26**.
 - Unchanged from Entry 052's proposal: `context_size` 8192; `oom_score_adjust` 0; `cache_ram` default 8192 MiB (P0: set 0); `jetpack_latest_orin_nano` 7.2.2; `jetpack6_latest` 6.2.3; `jetpack_next_expected` 7.3 (no date); power mode, RTC and journald notes. Cumulative OOM-class count → **~223**.
